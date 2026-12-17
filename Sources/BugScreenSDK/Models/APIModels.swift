@@ -54,6 +54,9 @@ struct SdkConfig: Decodable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         appId = try c.decode(String.self, forKey: .appId)
+        guard !appId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .appId, in: c, debugDescription: "Missing app ID")
+        }
         showBranding = try c.decode(Bool.self, forKey: .showBranding)
         reportTypes = try c.decodeIfPresent([String].self, forKey: .reportTypes)
         severityEnabled = try c.decodeIfPresent(Bool.self, forKey: .severityEnabled)

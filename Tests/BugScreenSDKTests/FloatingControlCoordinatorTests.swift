@@ -4,6 +4,84 @@ import XCTest
 
 @MainActor
 final class FloatingControlCoordinatorTests: XCTestCase {
+    func testMountedMenuUsesCurrentSettingsForItsVisibleAndAccessibleTitle() async throws {
+        for (copy, title) in [(ReporterCopy(title: "Submit feedback"), "Submit feedback"), (ReporterCopy(), "Report an issue")] {
+            let host = makeWindow()
+            var overlays: [UIWindow] = []
+            let coordinator = FloatingControlCoordinator(initiallyVisible: true, prepareReport: { _ in fatalError("Unexpected report") },
+                                                         maximumDuration: { nil }, recording: { fatalError("Unexpected recording") },
+                                                         windowProvider: { host }, makeOverlay: { _ in
+                                                             let window = UIWindow(frame: host.bounds)
+                                                             overlays.append(window)
+                                                             return window
+                                                         })
+            defer { BugScreenSDK.shutdown(); host.isHidden = true }
+            var attempt = 0
+            BugScreenSDK.configureForTesting(apiKey: TestHelpers.validAPIKey, baseURL: try XCTUnwrap(URL(string: "https://example.test")),
+                                             session: StubURLProtocol.makeSession(), floatingControl: coordinator,
+                                             runtimeConfigLoader: { _ in
+                                                 attempt += 1
+                                                 if attempt == 1 { throw URLError(.timedOut) }
+                                                 return ResolvedSdkConfig(showBranding: false, reportTypes: [], severityEnabled: false,
+                                                                          videoAttachmentLimits: nil,
+                                                                          copy: copy)
+                                             })
+            coordinator.show()
+            XCTAssertTrue(overlays.isEmpty)
+            _ = await BugScreenSDK.loadReporterConfiguration(forceRefresh: false)
+            XCTAssertTrue(overlays.isEmpty)
+            _ = await BugScreenSDK.loadReporterConfiguration(forceRefresh: true)
+            XCTAssertEqual(overlays.count, 1)
+            let view = try XCTUnwrap(overlays.first?.rootViewController?.view as? FloatingControlView)
+            let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
+            let actions = try XCTUnwrap(menu.subviews.compactMap { $0 as? UIStackView }.first)
+            let row = try XCTUnwrap(actions.arrangedSubviews.first as? UIButton)
+            XCTAssertEqual(row.configuration?.title, title)
+            XCTAssertEqual(row.accessibilityLabel, title)
+        }
+    }
+
+    func testEntryWaitsForConfigAndHonoursHideAndReporterSuppression() async throws {
+        let window = makeWindow()
+        defer { BugScreenSDK.shutdown(); window.isHidden = true }
+        var captures = 0
+        let control = FloatingControlCoordinator(initiallyVisible: true, prepareReport: { _ in
+            captures += 1
+            return FloatingReport(present: { _, _, _, _, _ in }, discard: {})
+        }, maximumDuration: { 60 }, recording: { fatalError("Unexpected recording") }, windowProvider: { window },
+        isActive: { _ in true })
+        var calls = 0
+        BugScreenSDK.configureForTesting(apiKey: TestHelpers.validAPIKey,
+                                         baseURL: try XCTUnwrap(URL(string: "https://example.test")),
+                                         session: StubURLProtocol.makeSession(), floatingControl: control,
+                                         runtimeConfigLoader: { _ in
+                                             calls += 1
+                                             if calls == 1 { throw URLError(.timedOut) }
+                                             return ResolvedSdkConfig(showBranding: false, reportTypes: [], severityEnabled: false,
+                                                                      videoAttachmentLimits: nil, copy: ReporterCopy(title: "Feedback"))
+                                         })
+        control.show()
+        control.makeReport()
+        XCTAssertEqual(captures, 0)
+        _ = await BugScreenSDK.loadReporterConfiguration(forceRefresh: false)
+        control.show()
+        control.makeReport()
+        XCTAssertEqual(captures, 0)
+        XCTAssertEqual(calls, 1)
+        control.hide()
+        _ = await BugScreenSDK.loadReporterConfiguration(forceRefresh: true)
+        control.makeReport()
+        XCTAssertEqual(captures, 0)
+        control.reporterVisible(true)
+        control.show()
+        control.makeReport()
+        XCTAssertEqual(captures, 0)
+        control.reporterVisible(false)
+        control.makeReport()
+        XCTAssertEqual(captures, 1)
+        XCTAssertEqual(calls, 2)
+    }
+
     func testNotificationRecordingRestoresPriorVisibilityAfterReportUnlessExplicitlyChanged() async {
         for initiallyVisible in [false, true] {
             for visibilityChange in 0 ..< 3 {
@@ -22,6 +100,7 @@ final class FloatingControlCoordinatorTests: XCTestCase {
                         closeReport = closed
                     }, discard: {})
                 }, maximumDuration: { 60 }, recording: { engine }, windowProvider: { window }, isActive: { _ in true })
+                control.settingsLoaded(title: "Report an issue")
                 XCTAssertTrue(control.startRecordingFromNotification(in: window) { finished += 1 })
                 XCTAssertFalse(control.startRecordingFromNotification(in: window) { XCTFail("Duplicate capture") })
                 await flush()
@@ -125,6 +204,7 @@ final class FloatingControlCoordinatorTests: XCTestCase {
                                                  maximumDuration: { await withCheckedContinuation { release = $0 } },
                                                  recording: { starts += 1; return engine }, windowProvider: { window },
                                                  isActive: { _ in active })
+        control.settingsLoaded(title: "Report an issue")
         control.show()
         control.startRecording()
         await flush()
@@ -152,6 +232,7 @@ final class FloatingControlCoordinatorTests: XCTestCase {
                                                      closed()
                                                  }, discard: {}) }, maximumDuration: { 60 }, recording: { engine },
                                                  windowProvider: { window }, isActive: { _ in true })
+        control.settingsLoaded(title: "Report an issue")
         control.show()
         control.startRecording()
         await flush()
@@ -183,6 +264,7 @@ final class FloatingControlCoordinatorTests: XCTestCase {
                                                  ) },
                                                  maximumDuration: { 60 }, recording: { engine }, windowProvider: { window },
                                                  isActive: { _ in true })
+        control.settingsLoaded(title: "Report an issue")
         control.show()
         control.makeReport()
         control.shutdown()

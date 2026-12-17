@@ -476,6 +476,37 @@ final class ReportNotificationTests: XCTestCase {
         XCTAssertEqual(center.requests.count, 2)
     }
 
+    func testDismissingOldReporterReleasesReplacementRecorder() async throws {
+        let makeRecorder = BugScreenSDK.makeRecordingController
+        let source = FakeRecordingCapture()
+        let recorder = ScreenRecordingController(options: .init(), recorder: source, foregroundEligibility: { true },
+                                                 hardwareAvailable: { true }, observesNotifications: false)
+        BugScreenSDK.makeRecordingController = { _ in recorder }
+        defer {
+            BugScreenSDK.shutdown()
+            BugScreenSDK.makeRecordingController = makeRecorder
+        }
+        let url = try XCTUnwrap(URL(string: "https://example.test"))
+        BugScreenSDK.configureForTesting(apiKey: TestHelpers.validAPIKey, baseURL: url, session: StubURLProtocol.makeSession())
+        let window = UIWindow()
+        let presenter = NotificationTestPresenter()
+        window.addSubview(presenter.view)
+        BugScreenSDK.presentBugReport(from: presenter)
+        let first = try XCTUnwrap(presenter.reports.first)
+        BugScreenSDK.configureForTesting(apiKey: TestHelpers.validAPIKey, baseURL: url, session: StubURLProtocol.makeSession())
+        BugScreenSDK.startScreenRecording()
+        XCTAssertEqual(BugScreenSDK.screenRecordingState, .pausedForReporter)
+        XCTAssertEqual(source.starts, 0)
+        first.dismissFromHost()
+        XCTAssertEqual(source.starts, 1)
+        let started = expectation(description: "Replacement recorder starts")
+        recorder.onStateChanged = { if recorder.state == .recording { started.fulfill() } }
+        source.completeStart()
+        await fulfillment(of: [started], timeout: 2)
+        recorder.onStateChanged = nil
+        XCTAssertTrue(recorder.beginExplicit(maximumSeconds: 15) { _, _ in })
+    }
+
     func testSdkPresentationPreservesDraftAndReleasesGuardOnDismissal() throws {
         BugScreenSDK.configureForTesting(apiKey: TestHelpers.validAPIKey,
                                          baseURL: try XCTUnwrap(URL(string: "https://example.test")),

@@ -12,6 +12,17 @@
         }
       }
     },
+    "report.close": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close report"
+          }
+        }
+      }
+    },
     "discard.dialog.confirm": {
       "extractionState": "manual",
       "localizations": {
@@ -613,6 +624,26 @@
         }
       }
     },
+    "video.title.tooLong": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Video too long"
+          }
+        }
+      }
+    },
+    "video.title.preparation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t add video"
+          }
+        }
+      }
+    },
     "video.failure.tooLong": {
       "localizations": {
         "en": {
@@ -966,6 +997,126 @@
           "stringUnit": {
             "state": "translated",
             "value": "Stop recording, %@"
+          }
+        }
+      }
+    },
+    "destination.label": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App"
+          }
+        }
+      }
+    },
+    "destination.choose": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose an app"
+          }
+        }
+      }
+    },
+    "destination.required": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose where to send this report."
+          }
+        }
+      }
+    },
+    "destination.saveFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't save this choice. Try again."
+          }
+        }
+      }
+    },
+    "destination.mediaInvalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachments %@ don't meet this app's video limits. Remove them or choose another app."
+          }
+        }
+      }
+    },
+    "destination.notReady": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This app isn't ready to receive reports. Ask your admin for help, try again, or choose another app."
+          }
+        }
+      }
+    },
+    "destination.revoked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This app is disconnected. Choose another app, or close this report and reconnect with a new pairing code."
+          }
+        }
+      }
+    },
+    "destination.retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try again"
+          }
+        }
+      }
+    },
+    "destination.removeAttachment": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove attachment"
+          }
+        }
+      }
+    },
+    "destination.pendingMedia": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachment %d couldn't be prepared for this app. Remove it or choose another app."
+          }
+        }
+      }
+    },
+    "destination.removalFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't remove this saved app. Try again."
           }
         }
       }

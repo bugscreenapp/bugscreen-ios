@@ -33,6 +33,73 @@ final class BugReportHostingControllerTests: XCTestCase {
         XCTAssertTrue(controller.viewModel.description.isEmpty)
     }
 
+    func testReadyReporterToolbarOnlyShowsClose() async throws {
+        let controller = makeController(screenshots: [])
+        if #available(iOS 17.0, *) {
+            controller.traitOverrides.preferredContentSizeCategory = .large
+        }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let navigation = try XCTUnwrap(controller.children.first as? UINavigationController)
+        let item = try XCTUnwrap(navigation.topViewController?.navigationItem)
+        controller.viewModel.loadConfigurationIfNeeded()
+        await flushMainTasks()
+        controller.view.layoutIfNeeded()
+
+        XCTAssertEqual(controller.viewModel.configurationState, .ready)
+        let close = try XCTUnwrap(item.leftBarButtonItem)
+        XCTAssertEqual(close.accessibilityLabel, SDKStrings.closeReport)
+        XCTAssertTrue(close.isEnabled)
+        XCTAssertNil(item.rightBarButtonItem)
+
+        controller.viewModel.submissionState = .submitting
+        await flushMainTasks()
+        XCTAssertFalse(close.isEnabled)
+    }
+
+    func testDismissalRequestClosesCleanReportAndIgnoresRequestWhileSending() async {
+        var finishes = 0
+        let controller = BugReportHostingController(
+            host: ReporterHost(submitter: FakeBugReportSubmitter(), showBranding: false),
+            onFinished: { finishes += 1 },
+            dismissReport: { $0() }
+        )
+        let presentation = UIPresentationController(presentedViewController: controller, presenting: nil)
+        controller.viewModel.loadConfigurationIfNeeded()
+        await flushMainTasks()
+
+        controller.viewModel.submissionState = .submitting
+        controller.presentationControllerDidAttemptToDismiss(presentation)
+        XCTAssertEqual(finishes, 0)
+
+        controller.viewModel.submissionState = .idle
+        controller.presentationControllerDidAttemptToDismiss(presentation)
+        XCTAssertEqual(finishes, 1)
+        controller.presentationControllerDidDismiss(presentation)
+        XCTAssertEqual(finishes, 1)
+    }
+
+    func testConfirmedDiscardDoesNotCloseIfMediaPreparationStarted() {
+        var dismissals = 0
+        let controller = BugReportHostingController(
+            host: ReporterHost(submitter: FakeBugReportSubmitter(), showBranding: false),
+            initialDescription: "Keep this draft",
+            dismissReport: { completion in
+                dismissals += 1
+                completion()
+            }
+        )
+
+        controller.viewModel.beginMediaImport()
+        controller.dismissAfterUserApproval()
+
+        XCTAssertEqual(dismissals, 0)
+        XCTAssertEqual(controller.viewModel.description, "Keep this draft")
+    }
+
     func testInitialDescriptionStaysEditableAfterConfigurationLoads() async {
         let controller = makeController(screenshots: [], initialDescription: "Example report")
         XCTAssertEqual(controller.viewModel.description, "Example report")

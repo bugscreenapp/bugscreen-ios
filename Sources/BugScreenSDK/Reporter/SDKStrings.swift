@@ -4,6 +4,50 @@ import Foundation
 /// `Resources/Localizable.xcstrings`. Keeps lookups out of UI sites and
 /// gives a single place to add new copy.
 enum SDKStrings {
+    static var destinationRemoveAttachment: String {
+        localized("destination.removeAttachment")
+    }
+
+    static func destinationPendingMedia(_ index: Int) -> String {
+        String(format: localized("destination.pendingMedia"), index)
+    }
+
+    static var destinationRemovalFailed: String {
+        localized("destination.removalFailed")
+    }
+
+    static var destinationRetry: String {
+        localized("destination.retry")
+    }
+
+    static var destinationLabel: String {
+        localized("destination.label")
+    }
+
+    static var destinationChoose: String {
+        localized("destination.choose")
+    }
+
+    static var destinationRequired: String {
+        localized("destination.required")
+    }
+
+    static var destinationSaveFailed: String {
+        localized("destination.saveFailed")
+    }
+
+    static var destinationNotReady: String {
+        localized("destination.notReady")
+    }
+
+    static var destinationRevoked: String {
+        localized("destination.revoked")
+    }
+
+    static func destinationMediaInvalid(_ indices: [Int]) -> String {
+        String(format: localized("destination.mediaInvalid"), indices.map(String.init).joined(separator: ", "))
+    }
+
     static var floatingHide: String {
         localized("floating.Hide")
     }
@@ -132,6 +176,10 @@ enum SDKStrings {
         localized("success.partial.message")
     }
 
+    static var closeReport: String {
+        localized("report.close")
+    }
+
     static var discardDialogTitle: String {
         localized("discard.dialog.title")
     }
@@ -255,6 +303,14 @@ enum SDKStrings {
 
     static var videoSeek: String {
         localized("video.seek")
+    }
+
+    static var videoTooLongTitle: String {
+        localized("video.title.tooLong")
+    }
+
+    static var videoPreparationTitle: String {
+        localized("video.title.preparation")
     }
 
     static func videoFailure(_ reason: String) -> String {

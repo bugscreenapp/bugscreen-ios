@@ -21,10 +21,11 @@ final class FloatingControlCoordinator: NSObject {
     private let maximumDuration: () async -> Double?
     private let recording: () -> ScreenRecordingController
     private var desired: Bool
+    private var reporterTitle: String?
     private var temporaryVisible = false
     private var notificationFinished: (() -> Void)?
     private var visible: Bool {
-        desired || temporaryVisible
+        (desired && reporterTitle != nil) || temporaryVisible
     }
 
     private var suppressed = false
@@ -39,7 +40,8 @@ final class FloatingControlCoordinator: NSObject {
     private var task: Task<Void, Never>?
     private var presentationRetry: Task<Void, Never>?
     private var controller: ScreenRecordingController?
-    private var overlay: FloatingWindow?
+    private let makeOverlay: (UIWindow) -> UIWindow?
+    private var overlay: UIWindow?
     private var control: FloatingControlView?
     private let hostTouches = FloatingHostTouches(target: nil, action: nil)
     private weak var origin: UIWindow?
@@ -50,10 +52,12 @@ final class FloatingControlCoordinator: NSObject {
     init(initiallyVisible: Bool, prepareReport: @escaping (Bool) -> FloatingReport,
          maximumDuration: @escaping () async -> Double?, recording: @escaping () -> ScreenRecordingController,
          windowProvider: (() -> UIWindow?)? = nil,
+         makeOverlay: @escaping (UIWindow) -> UIWindow? = { $0.windowScene.map { FloatingWindow(windowScene: $0) } },
          isActive: @escaping (UIWindow) -> Bool = { $0.windowScene?.activationState == .foregroundActive })
     {
         self.windowProvider = windowProvider ?? { Self.activeHostWindow() }
         self.isActive = isActive
+        self.makeOverlay = makeOverlay
         desired = initiallyVisible
         self.prepareReport = prepareReport
         self.maximumDuration = maximumDuration
@@ -72,6 +76,12 @@ final class FloatingControlCoordinator: NSObject {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .filter { $0.activationState == .foregroundActive }.flatMap(\.windows)
             .first { $0.isKeyWindow && !($0 is FloatingWindow) }
+    }
+
+    func settingsLoaded(title: String) {
+        guard !destroyed else { return }
+        reporterTitle = title
+        refresh()
     }
 
     func show() {
@@ -120,22 +130,15 @@ final class FloatingControlCoordinator: NSObject {
 
     private func refresh() {
         guard !destroyed else { return }
-        guard !suppressed, !pending, let host = hostWindow(), let scene = host.windowScene else { detach(); return }
+        guard !suppressed, !pending, let host = hostWindow() else { detach(); return }
         if !visible {
-            hostTouches.view?.removeGestureRecognizer(hostTouches)
-            if let control, overlay?.isHidden == false, overlay?.windowScene === scene {
-                control.exit { [weak self, weak control] in
-                    guard let self, self.control === control, !visible else { return }
-                    detach()
-                }
-            } else {
-                detach()
-            }
+            hideOverlay(in: host)
             return
         }
         let previous = control
-        if overlay?.windowScene !== scene { detach() }
+        if overlay?.windowScene !== host.windowScene { detach() }
         if overlay == nil {
+            guard let window = makeOverlay(host) else { return }
             let view = FloatingControlView(motion: motion)
             view.report = { [weak self] in self?.makeReport() }
             view.record = { [weak self] in self?.startRecording() }
@@ -144,7 +147,6 @@ final class FloatingControlCoordinator: NSObject {
             let root = FloatingViewController()
             root.host = host.rootViewController
             root.view = view
-            let window = FloatingWindow(windowScene: scene)
             window.rootViewController = root
             window.backgroundColor = .clear
             window.windowLevel = .normal + 1
@@ -160,8 +162,21 @@ final class FloatingControlCoordinator: NSObject {
             host.addGestureRecognizer(hostTouches)
         }
         hostTouches.onTouch = { [weak control] in control?.hostInteraction() }
+        if let reporterTitle { control?.setReporterTitle(reporterTitle) }
         control?.update(preparing: capturing && controller?.explicitStartedAt == nil, startedAt: controller?.explicitStartedAt)
         if previous !== control || control?.isExiting == true { control?.enter() }
+    }
+
+    private func hideOverlay(in host: UIWindow) {
+        hostTouches.view?.removeGestureRecognizer(hostTouches)
+        if let control, overlay?.isHidden == false, overlay?.windowScene === host.windowScene {
+            control.exit { [weak self, weak control] in
+                guard let self, self.control === control, !visible else { return }
+                detach()
+            }
+        } else {
+            detach()
+        }
     }
 
     func makeReport() {

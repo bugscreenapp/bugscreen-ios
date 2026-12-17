@@ -145,7 +145,7 @@ final class MetadataCollectorTests: XCTestCase {
             MetadataKeys.screenWidthPixels, MetadataKeys.screenHeightPixels,
             MetadataKeys.screenScale,
             MetadataKeys.totalMemory, MetadataKeys.availableMemory, MetadataKeys.locale,
-            MetadataKeys.appearance,
+            MetadataKeys.appearance, MetadataKeys.bugScreenSDK,
         ]
         XCTAssertTrue(expected.isSubset(of: Set(metadata.keys)))
     }
@@ -168,11 +168,10 @@ final class MetadataCollectorTests: XCTestCase {
         XCTAssertEqual(MetadataCollector.appearanceName(.unspecified), "Unknown")
     }
 
-    func testBugscreenVersionNotOnTheWire() {
-        // Android does not send an SDK version field; iOS now matches.
+    func testReportIncludesSDKVersionUnderTheSharedDisplayKey() {
         let metadata = MetadataCollector.collect()
+        XCTAssertEqual(metadata["BugScreen SDK"] as? String, BugScreenSDK.version)
         XCTAssertNil(metadata["bugscreenVersion"])
-        XCTAssertNil(metadata["BugScreen SDK"])
     }
 
     // MARK: - Custom Data Tests

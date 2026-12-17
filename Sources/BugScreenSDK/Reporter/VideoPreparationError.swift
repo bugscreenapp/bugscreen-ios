@@ -6,6 +6,11 @@ enum VideoPreparationError: LocalizedError {
     case tooLong(actual: Double, limit: Double)
     case tooLarge(actual: Int64, limit: Int64)
 
+    var exceedsDurationLimit: Bool {
+        if case .tooLong = self { return true }
+        return false
+    }
+
     var errorDescription: String? {
         switch self {
         case let .recording(reason):

@@ -462,9 +462,44 @@ final class BugReportViewModelTests: XCTestCase {
 
     // MARK: - Runtime configuration readiness
 
+    func testAutomaticRecoveryAppliesOnlyToTheStillOpenReporter() async {
+        for dismissed in [false, true] {
+            var resume: CheckedContinuation<ReporterConfigurationResult, Never>?
+            let waiting = expectation(description: "Waiting for recovery")
+            let image = TestHelpers.solidImage()
+            let viewModel = BugReportViewModel(
+                screenshot: image,
+                onDismiss: {},
+                submitter: FakeBugReportSubmitter(),
+                configurationLoader: { _ in .unavailable },
+                configurationRecovery: {
+                    await withCheckedContinuation {
+                        resume = $0
+                        waiting.fulfill()
+                    }
+                }
+            )
+            viewModel.loadConfigurationIfNeeded()
+            await fulfillment(of: [waiting], timeout: 2)
+            XCTAssertEqual(viewModel.configurationState, .error)
+            if dismissed { viewModel.cleanupVideos() }
+            resume?.resume(returning: .ready(ReporterConfiguration(showBranding: true, reportTypes: ["Question"])))
+            await flushMainTasks()
+            XCTAssertEqual(viewModel.configurationState, dismissed ? .error : .ready)
+            if !dismissed {
+                XCTAssertEqual(viewModel.bugType, "Question")
+                XCTAssertTrue(viewModel.screenshots.first === image)
+            }
+        }
+    }
+
     func testConfigurationFailureThenRetryUsesFreshResult() async {
+        var recovery: CheckedContinuation<ReporterConfigurationResult, Never>?
+        let waiting = expectation(description: "Observing automatic recovery")
+        let image = TestHelpers.solidImage()
         var forced: [Bool] = []
         let viewModel = BugReportViewModel(
+            screenshot: image,
             onDismiss: {},
             submitter: FakeBugReportSubmitter(),
             configurationLoader: { forceRefresh in
@@ -476,16 +511,26 @@ final class BugReportViewModelTests: XCTestCase {
                     ))
                 }
                 return .unavailable
+            },
+            configurationRecovery: {
+                await withCheckedContinuation {
+                    recovery = $0
+                    waiting.fulfill()
+                }
             }
         )
 
         viewModel.loadConfigurationIfNeeded()
-        await flushMainTasks()
+        await fulfillment(of: [waiting], timeout: 2)
         XCTAssertEqual(viewModel.configurationState, .error)
         XCTAssertTrue(viewModel.reportTypes.isEmpty)
 
         viewModel.retryConfiguration()
         await flushMainTasks()
+        XCTAssertEqual(viewModel.configurationState, .ready)
+        recovery?.resume(returning: .unavailable)
+        await flushMainTasks()
+        XCTAssertTrue(viewModel.screenshots.first === image)
         XCTAssertEqual(forced, [false, true])
         XCTAssertEqual(viewModel.configurationState, .ready)
         XCTAssertEqual(viewModel.reportTypes, ["Question"])

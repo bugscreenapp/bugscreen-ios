@@ -8,24 +8,26 @@ final class ScreenRecordingTests: XCTestCase {
     @MainActor
     func testCancelledExportKeepsAdmissionUntilItsWorkerActuallyExits() async throws {
         let admission = RecordingExportAdmission()
+        let started = expectation(description: "Export worker holds admission")
         var completion: CheckedContinuation<Void, Never>?
         let worker = Task {
             try await admission.run { _ in
-                await withCheckedContinuation { completion = $0 }
+                await withCheckedContinuation {
+                    completion = $0
+                    started.fulfill()
+                }
                 try Task.checkCancellation()
             }
         }
-        for _ in 0 ..< 20 {
-            await Task.yield()
-        }
-        XCTAssertNotNil(completion)
+        await fulfillment(of: [started], timeout: 5)
+        let finish = try XCTUnwrap(completion)
         worker.cancel()
         XCTAssertNil(admission.acquire())
         do {
             try await admission.run { _ in XCTFail("A second export must not start or queue") }
             XCTFail("Busy admission must fail gracefully")
         } catch VideoPreparationError.processing {} catch { XCTFail("Unexpected failure: \(error)") }
-        completion?.resume()
+        finish.resume()
         do { try await worker.value; XCTFail("Cancelled worker must fail") } catch is CancellationError {}
         XCTAssertNotNil(admission.acquire())
     }

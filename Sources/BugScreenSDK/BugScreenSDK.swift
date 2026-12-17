@@ -1,4 +1,5 @@
 import Foundation
+import os.log
 import UIKit
 
 /// Main entry point for the BugScreen SDK.
@@ -24,7 +25,7 @@ import UIKit
 public enum BugScreenSDK {
     /// The version of the BugScreen SDK. Updated by the release process. `nonisolated` so the
     /// non-isolated `APIClient` can read it for the `X-BugScreen-SDK` header (OPS-011).
-    nonisolated static let version: String = "1.9.0"
+    nonisolated static let version: String = "1.10.0"
 
     // MARK: - Configuration
 
@@ -49,6 +50,7 @@ public enum BugScreenSDK {
     private static var recordingController: ScreenRecordingController?
     private static var floatingControl: FloatingControlCoordinator?
     private static var reportNotificationCleanup: Task<Void, Never>?
+    static var makeRecordingController: (ScreenRecordingOptions) -> ScreenRecordingController = { ScreenRecordingController(options: $0) }
     static var makeReportNotificationCenter: () -> ReportNotificationCenter = { SystemReportNotificationCenter() }
     private weak static var activeReporter: BugReportHostingController?
 
@@ -70,7 +72,7 @@ public enum BugScreenSDK {
     private static func setScreenRecordingEnabled(_ enabled: Bool) {
         guard isConfigured else { return }
         if recordingController == nil, enabled {
-            recordingController = ScreenRecordingController(options: configuration?.screenRecordingOptions ?? .init())
+            recordingController = makeRecordingController(configuration?.screenRecordingOptions ?? .init())
             if activeReporter != nil { _ = recordingController?.reportWillOpen() }
         }
         recordingController?.setEnabled(enabled)
@@ -110,7 +112,7 @@ public enum BugScreenSDK {
         reportNotificationController?.hide()
     }
 
-    /// Shows the floating control for this process, regardless of the initial option. No-op before configure.
+    /// Requests the floating control for this process once reporter settings load successfully. No-op before configure.
     public static func showFloatingButton() {
         floatingControl?.show()
     }
@@ -160,10 +162,7 @@ public enum BugScreenSDK {
                           enableShakeDetection: enableShakeDetection)
     }
 
-    private static var runtimeConfigTask: Task<Result<ResolvedSdkConfig, Error>, Never>?
-    private static var runtimeConfigLoader: (APIClient) async throws -> ResolvedSdkConfig = {
-        try await $0.fetchRuntimeConfig()
-    }
+    private static var runtimeConfig: RuntimeConfigLoad?
 
     /// Custom key/value pairs attached to every subsequent bug report.
     /// Defaults to empty; mutated only via ``setCustomData(_:)`` / ``clearCustomData()``.
@@ -327,11 +326,12 @@ public enum BugScreenSDK {
             prepareReport: { prepareFloatingReport(video: $0) },
             maximumDuration: { await loadFloatingVideoDuration() },
             recording: {
-                if recordingController == nil { recordingController = ScreenRecordingController(options: screenRecordingOptions) }
+                if recordingController == nil { recordingController = makeRecordingController(screenRecordingOptions) }
                 return recordingController!
             }
         )
 
+        if activeReporter != nil { floatingControl?.reporterVisible(true) }
         configureReportNotification(showReportNotification, requestPermission: requestNotificationPermission)
 
         setShakeDetectionEnabled(enableShakeDetection)
@@ -383,8 +383,12 @@ public enum BugScreenSDK {
     }
 
     static func loadFloatingVideoDuration() async -> Double? {
+        let client = apiClient
         var result = await loadReporterConfiguration(forceRefresh: false)
-        if case .ready = result {} else { result = await loadReporterConfiguration(forceRefresh: true) }
+        if case .ready = result {} else {
+            guard apiClient === client else { return nil }
+            result = await loadReporterConfiguration(forceRefresh: true)
+        }
         guard case let .ready(config) = result, let limits = config.videoAttachmentLimits, limits.isValid else { return nil }
         return limits.maxDurationSeconds
     }
@@ -590,9 +594,9 @@ public enum BugScreenSDK {
     ///   - from: The view controller to present from (optional, will find top VC if nil)
     ///   - screenshot: Pre-attached screenshot image (optional)
     ///
-    /// Fire-and-forget: never throws. If the SDK is not configured or no presenting view
-    /// controller can be found, the call is a no-op and the failure is recorded via the
-    /// SDK's internal logger.
+    /// This call never throws. Before configuration it logs an error to the system log
+    /// and returns. If no presenting view controller is available, it returns and logs
+    /// the reason only when debug logging is enabled.
     ///
     /// Example:
     /// ```swift
@@ -611,7 +615,8 @@ public enum BugScreenSDK {
         autoAttach: Bool
     ) {
         guard isConfigured, apiClient != nil else {
-            SDKLog.internalLog("⚠️ BugScreenSDK: Cannot present bug report - SDK not configured", type: .error)
+            // Debug logging cannot be enabled until configure() runs.
+            os_log(.error, log: SDKLog.log, "BugScreenSDK: Cannot present bug report - SDK not configured")
             return
         }
 
@@ -662,6 +667,11 @@ public enum BugScreenSDK {
                     guard apiClient === reportClient else { return .unavailable }
                     let result = await loadReporterConfiguration(forceRefresh: forceRefresh)
                     return apiClient === reportClient ? result : .unavailable
+                },
+                configurationRecovery: {
+                    guard apiClient === reportClient else { return .unavailable }
+                    let settings = await runtimeConfig?.awaitRecovery()
+                    return apiClient === reportClient ? reporterResult(settings) : .unavailable
                 }
             ),
             screenshots: screenshot.map { [$0] } ?? [],
@@ -671,13 +681,13 @@ public enum BugScreenSDK {
                 submitter.discard()
                 notificationController?.reporterFinished()
                 if notificationController !== reportNotificationController { reportNotificationController?.reporterFinished() }
+                activeReporter = nil
+                recordingController?.reportDidClose()
                 if apiClient === reportClient {
-                    activeReporter = nil
                     shakeDetector?.reset()
-                    recordingController?.reportDidClose()
                     finished()
-                    floatingControl?.reporterVisible(false)
                 }
+                floatingControl?.reporterVisible(false)
             }
         )
     }
@@ -704,8 +714,8 @@ public enum BugScreenSDK {
         if let lifetime = configuration?.systemLogLifetime { SystemLogCapture.shared.invalidate(lifetime) }
         recordingController?.shutdown()
         recordingController = nil
-        runtimeConfigTask?.cancel()
-        runtimeConfigTask = nil
+        runtimeConfig?.cancel()
+        runtimeConfig = nil
         shakeDetector?.stop()
         shakeDetector = nil
         ScreenshotObserver.shared.stopObserving()
@@ -738,8 +748,8 @@ public enum BugScreenSDK {
             runtimeConfigLoader: ((APIClient) async throws -> ResolvedSdkConfig)? = nil
         ) {
             if let lifetime = configuration?.systemLogLifetime { SystemLogCapture.shared.invalidate(lifetime) }
-            runtimeConfigTask?.cancel()
-            runtimeConfigTask = nil
+            runtimeConfig?.cancel()
+            runtimeConfig = nil
             RecordingFileStore.initialize()
             SDKLog.setEnabled(false)
             configuration = BugScreenConfiguration(
@@ -772,46 +782,35 @@ public enum BugScreenSDK {
             try await $0.fetchRuntimeConfig()
         }
     ) {
-        runtimeConfigTask?.cancel()
-        runtimeConfigLoader = loader
-        runtimeConfigTask = Task {
-            do {
-                let runtimeConfig = try await loader(client)
-                guard !Task.isCancelled, apiClient === client else {
-                    return .failure(CancellationError())
-                }
-                showBranding = runtimeConfig.showBranding
-                reportTypes = runtimeConfig.reportTypes
-                severityEnabled = runtimeConfig.severityEnabled
-                return .success(runtimeConfig)
-            } catch {
-                guard !Task.isCancelled else { return .failure(CancellationError()) }
-                SDKLog.internalLog("⚠️ BugScreenSDK: Config fetch failed", type: .error)
-                return .failure(error)
+        runtimeConfig?.cancel()
+        runtimeConfig = RuntimeConfigLoad(
+            fetch: { try await loader(client) },
+            publish: { settings in
+                guard apiClient === client else { return }
+                showBranding = settings.showBranding
+                reportTypes = settings.reportTypes
+                severityEnabled = settings.severityEnabled
+                floatingControl?.settingsLoaded(title: settings.copy.title)
             }
-        }
+        )
     }
 
     static func loadReporterConfiguration(forceRefresh: Bool) async -> ReporterConfigurationResult {
         guard let client = apiClient else { return .unavailable }
-        if forceRefresh || runtimeConfigTask == nil {
-            loadRuntimeConfig(for: client, using: runtimeConfigLoader)
-        }
-        guard let attempt = runtimeConfigTask else { return .unavailable }
-        let result = await attempt.value
-        guard apiClient === client else { return .unavailable }
-        switch result {
-        case let .success(config):
-            return .ready(ReporterConfiguration(
-                showBranding: config.showBranding,
-                reportTypes: config.reportTypes,
-                severityEnabled: config.severityEnabled,
-                videoAttachmentLimits: config.videoAttachmentLimits,
-                copy: config.copy
-            ))
-        case .failure:
-            return .unavailable
-        }
+        if runtimeConfig == nil { loadRuntimeConfig(for: client) }
+        let settings = await runtimeConfig?.load(retry: forceRefresh)
+        return apiClient === client ? reporterResult(settings) : .unavailable
+    }
+
+    private static func reporterResult(_ config: ResolvedSdkConfig?) -> ReporterConfigurationResult {
+        guard let config else { return .unavailable }
+        return .ready(ReporterConfiguration(
+            showBranding: config.showBranding,
+            reportTypes: config.reportTypes,
+            severityEnabled: config.severityEnabled,
+            videoAttachmentLimits: config.videoAttachmentLimits,
+            copy: config.copy
+        ))
     }
 
     /// Validates API key format. In DEBUG builds, an invalid `fb_` prefix

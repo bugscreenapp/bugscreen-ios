@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -24,6 +25,7 @@ final class BugReportHostingController: UIViewController,
     /// would trigger `loadView` at construction and build the whole SwiftUI hierarchy
     /// before anyone has decided to present it. `UIHostingController` did not do that.
     private let content: UIHostingController<BugReportView>
+    private var closeObservation: AnyCancellable?
 
     /// Invoked exactly once when the reporter is finally dismissed — filed, discarded, or swiped
     /// away. The SDK uses it to resume local capture; the companion app uses it to decide
@@ -78,7 +80,11 @@ final class BugReportHostingController: UIViewController,
             submitter: host.submitter,
             photosPermission: host.photosPermission,
             screenshotLocator: host.screenshotLocator,
-            configurationLoader: host.configurationLoader
+            destinations: host.destinations,
+            configurationLoader: host.configurationLoader,
+            configurationRecovery: host.configurationRecovery,
+            waitsForInitialConfiguration: host.waitsForInitialConfiguration,
+            interceptDraftSubmit: host.interceptDraftSubmit
         )
         vm.addScreenshots(Array(screenshots.dropFirst()))
         vm.automaticVideo = automaticVideo
@@ -104,13 +110,14 @@ final class BugReportHostingController: UIViewController,
             }
         )
 
-        modalPresentationStyle = .pageSheet
+        modalPresentationStyle = UIDevice.current.userInterfaceIdiom == .pad ? .formSheet : .pageSheet
         if let sheet = sheetPresentationController {
-            sheet.detents = [.large()]
             sheet.prefersGrabberVisible = true
-            sheet.preferredCornerRadius = 26
-            sheet.prefersEdgeAttachedInCompactHeight = true
-            sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true
+            if modalPresentationStyle == .pageSheet {
+                sheet.detents = [.large()]
+                sheet.prefersEdgeAttachedInCompactHeight = true
+                sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true
+            }
         }
         presentationController?.delegate = self
     }
@@ -125,16 +132,30 @@ final class BugReportHostingController: UIViewController,
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        addChild(content)
-        view.addSubview(content.view)
-        content.view.translatesAutoresizingMaskIntoConstraints = false
+        let navigation = UINavigationController(rootViewController: content)
+        content.navigationItem.largeTitleDisplayMode = .never
+        let closeItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.requestClose() })
+        closeItem.accessibilityLabel = SDKStrings.closeReport
+        closeItem.isEnabled = !viewModel.isUserDismissalBlocked
+        content.navigationItem.leftBarButtonItem = closeItem
+
+        addChild(navigation)
+        view.addSubview(navigation.view)
+        navigation.view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            content.view.topAnchor.constraint(equalTo: view.topAnchor),
-            content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            content.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            navigation.view.topAnchor.constraint(equalTo: view.topAnchor),
+            navigation.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            navigation.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            navigation.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
-        content.didMove(toParent: self)
+        navigation.didMove(toParent: self)
+
+        closeObservation = viewModel.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in
+                guard let self else { return }
+                closeItem.isEnabled = !viewModel.isUserDismissalBlocked
+            }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -182,28 +203,47 @@ final class BugReportHostingController: UIViewController,
     }
 
     func presentationControllerDidAttemptToDismiss(_: UIPresentationController) {
-        guard viewModel.submissionState != .submitting, !viewModel.isPreparingMedia, viewModel.configurationState == .ready else { return }
-        presentDiscardConfirmation()
+        requestClose()
+    }
+
+    private func requestClose() {
+        guard !viewModel.isUserDismissalBlocked, presentedViewController == nil else { return }
+        if viewModel.canDismissWithoutConfirmation {
+            dismissAfterUserApproval()
+        } else {
+            presentDiscardConfirmation()
+        }
+    }
+
+    func dismissAfterUserApproval() {
+        // A companion configuration retry can start preparing media while the prompt is open.
+        guard !viewModel.isUserDismissalBlocked else { return }
+        performDismissal { self.finishOnce() }
     }
 
     private func presentDiscardConfirmation() {
         let alert = UIAlertController(
             title: SDKStrings.discardDialogTitle,
             message: SDKStrings.discardDialogMessage,
-            preferredStyle: .alert
+            preferredStyle: .actionSheet
         )
         alert.addAction(UIAlertAction(
             title: SDKStrings.discardDialogConfirm,
             style: .destructive,
-            handler: { [weak self] _ in
-                self?.dismiss(animated: true) { self?.finishOnce() }
-            }
+            handler: { [weak self] _ in self?.dismissAfterUserApproval() }
         ))
         alert.addAction(UIAlertAction(
             title: SDKStrings.discardDialogKeep,
             style: .cancel,
             handler: nil
         ))
+        if UIDevice.current.userInterfaceIdiom == .pad, let popover = alert.popoverPresentationController {
+            if #available(iOS 16, *) {
+                popover.sourceItem = content.navigationItem.leftBarButtonItem
+            } else {
+                popover.barButtonItem = content.navigationItem.leftBarButtonItem
+            }
+        }
         present(alert, animated: true)
     }
 }

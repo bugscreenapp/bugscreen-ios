@@ -16,6 +16,7 @@ enum MetadataKeys {
     static let osVersion = "OS Version"
     static let appVersion = "App Version"
     static let appBuildNumber = "App Build Number"
+    static let bugScreenSDK = "BugScreen SDK"
     static let bundleIdentifier = "Bundle Identifier"
     static let screenWidthPoints = "Screen Width (points)"
     static let screenHeightPoints = "Screen Height (points)"
@@ -40,6 +41,7 @@ enum MetadataCollector {
             MetadataKeys.osVersion: UIDevice.current.systemVersion,
             MetadataKeys.appVersion: appVersion(),
             MetadataKeys.appBuildNumber: buildNumber(),
+            MetadataKeys.bugScreenSDK: BugScreenSDK.version,
             MetadataKeys.bundleIdentifier: Bundle.main.bundleIdentifier ?? "unknown",
             MetadataKeys.screenWidthPoints: Int(bounds.width),
             MetadataKeys.screenHeightPoints: Int(bounds.height),

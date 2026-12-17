@@ -12,7 +12,9 @@ final class FloatingControlView: UIView {
     private lazy var dragGesture = UIPanGestureRecognizer(target: self, action: #selector(pan(_:)))
     private let logo = UIImage(named: "BugScreenMark", in: BugScreenResources.bundle, compatibleWith: nil)?
         .withRenderingMode(.alwaysTemplate)
-    private let menu = UIStackView()
+    private let menu = UIScrollView()
+    private let actions = UIStackView()
+    private lazy var reportAction = action("", symbol: "ladybug", selector: #selector(makeReport))
     private let menuMotion = FloatingVisibilityMotion()
     private let trashMotion = FloatingVisibilityMotion()
     private let idleMotion = FloatingIdleMotion()
@@ -84,15 +86,17 @@ final class FloatingControlView: UIView {
         closeGlyph.isUserInteractionEnabled = false
         button.addSubview(closeGlyph)
         addSubview(button)
-        menu.axis = .vertical
+        actions.axis = .vertical
+        menu.addSubview(actions)
+        menu.contentInsetAdjustmentBehavior = .never
         menu.backgroundColor = UIColor(Brand.paper)
         menu.layer.cornerRadius = 20
         menu.layer.shadowColor = UIColor.black.cgColor
         menu.layer.shadowOpacity = 0.15
         menu.layer.shadowRadius = 12
-        menu.addArrangedSubview(action(SDKStrings.floatingReport, symbol: "ladybug", selector: #selector(makeReport)))
-        menu.addArrangedSubview(action(SDKStrings.floatingRecord, symbol: "video", selector: #selector(startRecording)))
-        menu.addArrangedSubview(action(SDKStrings.floatingHide, symbol: "eye.slash", selector: #selector(hideFromMenu)))
+        actions.addArrangedSubview(reportAction)
+        actions.addArrangedSubview(action(SDKStrings.floatingRecord, symbol: "video", selector: #selector(startRecording)))
+        actions.addArrangedSubview(action(SDKStrings.floatingHide, symbol: "eye.slash", selector: #selector(hideFromMenu)))
         menu.isHidden = true
         addSubview(menu)
         trash.contentMode = .center
@@ -125,10 +129,18 @@ final class FloatingControlView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func setReporterTitle(_ title: String) {
+        guard reportAction.configuration?.title != title else { return }
+        reportAction.configuration?.title = title
+        reportAction.accessibilityLabel = title
+        setNeedsLayout()
+    }
+
     private func action(_ title: String, symbol: String, selector: Selector) -> UIButton {
         let row = UIButton(type: .system)
         var configuration = UIButton.Configuration.plain()
         configuration.title = title
+        configuration.titleLineBreakMode = .byWordWrapping
         configuration.image = UIImage(systemName: symbol)
         configuration.imagePadding = 12
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
@@ -287,8 +299,8 @@ final class FloatingControlView: UIView {
         menu.transform = .identity
         var width = min(300, max(0, bounds.width - 24))
         func menuHeight() -> CGFloat {
-            menu.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
-                                         verticalFittingPriority: .fittingSizeLevel).height
+            actions.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
+                                            verticalFittingPriority: .fittingSizeLevel).height
         }
         var height = menuHeight()
         let lowerEdge = min(bounds.height - safeAreaInsets.bottom, keyboardTop ?? bounds.height)
@@ -303,7 +315,11 @@ final class FloatingControlView: UIView {
             x = right ? button.frame.minX - width - 12 : button.frame.maxX + 12
             y = min(max(safeAreaInsets.top, motion.position.y - height / 2), max(safeAreaInsets.top, lowerEdge - height))
         }
-        menu.frame = CGRect(x: max(12, min(bounds.width - width - 12, x)), y: y, width: width, height: height)
+        actions.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        menu.contentSize = actions.bounds.size
+        menu.clipsToBounds = height > lowerEdge - safeAreaInsets.top
+        menu.frame = CGRect(x: max(12, min(bounds.width - width - 12, x)), y: y, width: width,
+                            height: min(height, max(0, lowerEdge - safeAreaInsets.top)))
         applyMenuMotion()
         applyTrashMotion()
     }
@@ -384,7 +400,10 @@ final class FloatingControlView: UIView {
         applyMenuMotion()
         setNeedsLayout()
         scheduleFrames()
-        if changed, open { UIAccessibility.post(notification: .layoutChanged, argument: menu.arrangedSubviews.first) }
+        if changed, open {
+            menu.contentOffset = .zero
+            UIAccessibility.post(notification: .layoutChanged, argument: reportAction)
+        }
     }
 
     private func applyMenuMotion() {

@@ -536,7 +536,7 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(config.videoAttachmentLimits?.maxSizeBytes, 10_000_000)
     }
 
-    func testFailedStartupConfigRequiresExplicitRetryAndSuccessfulRetryIsCached() async {
+    func testPermanentFailureRequiresExplicitRetryAndSuccessfulRetryIsCached() async {
         var calls = 0
         BugScreenSDK.configureForTesting(
             apiKey: TestHelpers.validAPIKey,
@@ -544,7 +544,7 @@ final class APIClientTests: XCTestCase {
             session: StubURLProtocol.makeSession(),
             runtimeConfigLoader: { _ in
                 calls += 1
-                if calls == 1 { throw URLError(.notConnectedToInternet) }
+                if calls == 1 { throw BugScreenSDKError.invalidResponse }
                 return ResolvedSdkConfig(showBranding: false, reportTypes: ["Recovered"], severityEnabled: false,
                                          videoAttachmentLimits: VideoAttachmentLimits(maxSizeBytes: 25_000_000, maxDurationSeconds: 120))
             }
@@ -637,10 +637,17 @@ final class APIClientTests: XCTestCase {
     }
 
     func testFetchRuntimeConfigThrowsOnUndecodableBody() async {
-        stubStatus(200, body: Data(#"<html>not json</html>"#.utf8))
-
-        await XCTAssertThrowsErrorAsync(try await makeClient().fetchRuntimeConfig()) { error in
-            XCTAssertTrue(error is DecodingError)
+        for body in [
+            "<html>not json</html>",
+            #"{"appId":" ","showBranding":true}"#,
+            #"{"appId":"app-123","showBranding":true,"severityEnabled":"invalid"}"#,
+            #"{"appId":"app-123","showBranding":true,"reportTypes":[42,true]}"#,
+        ] {
+            stubStatus(200, body: Data(body.utf8))
+            await XCTAssertThrowsErrorAsync(try await makeClient().fetchRuntimeConfig()) { error in
+                XCTAssertTrue(error is DecodingError)
+                XCTAssertFalse(RuntimeConfigLoad.isTransient(error))
+            }
         }
     }
 
@@ -939,7 +946,12 @@ final class APIClientConfigurationTests: XCTestCase {
             session: StubURLProtocol.makeSession(),
             runtimeConfigLoader: { _ in await firstConfig.wait() }
         )
-        await Task.yield()
+        let started = expectation(description: "Reading duration for the old app")
+        let duration = Task {
+            started.fulfill()
+            return await BugScreenSDK.loadFloatingVideoDuration()
+        }
+        await fulfillment(of: [started], timeout: 2)
 
         BugScreenSDK.configureForTesting(
             apiKey: TestHelpers.validAPIKey,
@@ -950,6 +962,7 @@ final class APIClientConfigurationTests: XCTestCase {
                     showBranding: false,
                     reportTypes: ["Question", "Suggestion"],
                     severityEnabled: false,
+                    videoAttachmentLimits: VideoAttachmentLimits(maxSizeBytes: 25_000_000, maxDurationSeconds: 120),
                     copy: ReporterCopy(title: "New app", successMessage: "New acknowledgement")
                 )
             }
@@ -960,6 +973,8 @@ final class APIClientConfigurationTests: XCTestCase {
         )
         await Task.yield()
 
+        let staleDuration = await duration.value
+        XCTAssertNil(staleDuration)
         XCTAssertEqual(BugScreenSDK.reportTypes, ["Question", "Suggestion"])
         XCTAssertFalse(BugScreenSDK.showBranding)
         XCTAssertFalse(BugScreenSDK.severityEnabled)

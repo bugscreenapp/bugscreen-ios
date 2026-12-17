@@ -9,7 +9,7 @@ final class FloatingIdleControlTests: XCTestCase {
         view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
         view.layoutIfNeeded()
         let button = try XCTUnwrap(view.subviews.compactMap { $0 as? UIButton }.first)
-        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first)
+        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
         let full = button.frame.minX
         invoke(button, target: view, event: .touchUpInside)
         settle(view)
@@ -37,7 +37,7 @@ final class FloatingIdleControlTests: XCTestCase {
         settle(view)
         XCTAssertEqual(motion.position.x, area.minX, accuracy: 0.001)
         XCTAssertEqual(button.frame.minX, view.bounds.maxX, accuracy: 0.001)
-        XCTAssertTrue(view.subviews.compactMap { $0 as? UIStackView }.first?.isHidden == true)
+        XCTAssertTrue(view.subviews.compactMap { $0 as? UIScrollView }.first?.isHidden == true)
     }
 
     func testSlidesFromBeyondTheEdgeToTheTuckedPositionAndBack() throws {
@@ -94,7 +94,7 @@ final class FloatingIdleControlTests: XCTestCase {
         invoke(button, target: view, event: .touchUpInside)
         settle(view)
         XCTAssertEqual(button.frame.minX, full, accuracy: 0.001)
-        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first)
+        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
         XCTAssertEqual(menu.alpha, 1)
         now = 60
         view.advanceAnimations(0)

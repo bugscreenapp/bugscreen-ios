@@ -12,10 +12,19 @@ import UniformTypeIdentifiers
 /// `UISheetPresentationController` configured on `BugReportHostingController`;
 /// this view renders only the sheet's content.
 struct BugReportView: View {
+    private enum FormPosition: Hashable {
+        case description
+        case footer
+    }
+
+    private static let formInset: CGFloat = 18
+
     @ObservedObject private var viewModel: BugReportViewModel
 
     @State private var showPhotoPicker = false
     @State private var previewIndex: Int?
+    @State private var formHeight: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
     @FocusState private var descriptionFocused: Bool
 
     init(viewModel: BugReportViewModel) {
@@ -23,14 +32,21 @@ struct BugReportView: View {
     }
 
     var body: some View {
-        Group {
-            switch viewModel.configurationState {
-            case .loading:
-                configurationLoading
-            case .error:
-                configurationError
-            case .ready:
+        VStack(spacing: 0) {
+            if viewModel.configurationState == .ready ||
+                (viewModel.showsDraftWhileLoading && viewModel.configurationState == .loading)
+            {
                 form
+            } else {
+                destinationField.padding(.horizontal, 18).padding(.top, 24)
+                switch viewModel.configurationState {
+                case .loading:
+                    configurationLoading
+                case .error:
+                    configurationError
+                default:
+                    destinationUnavailable
+                }
             }
         }
         .background(Brand.paper.ignoresSafeArea())
@@ -42,72 +58,30 @@ struct BugReportView: View {
 
     private var form: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if viewModel.showBranding {
-                        Image("BugScreenWordmark", bundle: BugScreenResources.bundle)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxHeight: 26)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .accessibilityLabel("Reported with BugScreen")
+            ScrollViewReader { scroll in
+                formScrollView
+                    .onChange(of: descriptionFocused) { focused in
+                        if focused { scroll.scrollTo(FormPosition.description, anchor: .top) }
                     }
-
-                    Text(viewModel.copy.title)
-                        .font(.system(size: 22, weight: .semibold))
-                        .trackingCompat(-0.4)
-                        .foregroundColor(Brand.ink)
-
-                    DescriptionField(
-                        text: $viewModel.description,
-                        focused: $descriptionFocused,
-                        label: viewModel.copy.descriptionLabel,
-                        placeholder: viewModel.copy.descriptionPlaceholder,
-                        enabled: viewModel.submissionState != .submitting
-                    )
-                    if let validation = viewModel.descriptionValidationMessage {
-                        Text(validation)
-                            .font(.system(size: 12))
-                            .foregroundColor(Brand.dangerText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    if !viewModel.reportTypes.isEmpty {
-                        Section(label: viewModel.copy.typeLabel, uppercase: false) {
-                            TypeChipRow(options: viewModel.reportTypes, selection: $viewModel.bugType)
+                    .onChange(of: showsScrollingSubmissionError) { showsError in
+                        if showsError, !descriptionFocused {
+                            scroll.scrollTo(FormPosition.footer, anchor: .bottom)
                         }
                     }
-
-                    if viewModel.severityEnabled {
-                        Section(label: "Severity") {
-                            SeverityRow(selection: $viewModel.severity)
+                    .background {
+                        GeometryReader { viewport in
+                            Color.clear.onChange(of: viewport.size.height) { [previousHeight = viewport.size.height] height in
+                                if descriptionFocused, height < previousHeight {
+                                    scroll.scrollTo(FormPosition.description, anchor: .top)
+                                }
+                            }
                         }
                     }
-
-                    // The label carries the cap so the tester reads it before running into it,
-                    // rather than discovering it when the Add tile disappears (CAP-004).
-                    Section(label: "Attachments · \(viewModel.attachmentCount) of \(BugReportViewModel.maxScreenshots)") {
-                        if viewModel.supportsVideoAttachments { Text(SDKStrings.videoLimits).font(.system(size: 12)) }
-                        AttachmentRow(
-                            screenshots: viewModel.screenshots,
-                            videos: viewModel.videos,
-                            isPreparing: viewModel.isPreparingMedia,
-                            pendingAttachments: viewModel.pendingAttachments,
-                            canAddMore: viewModel.canAddMoreScreenshots,
-                            enabled: viewModel.submissionState != .submitting && !viewModel.isPreparingMedia,
-                            onAdd: { showPhotoPicker = true },
-                            onOpen: { previewIndex = $0 }
-                        )
-                    }
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 28)
-                .padding(.bottom, 12)
             }
-            .scrollDismissesKeyboardCompat()
 
-            footer
+            if pinsFooter { footer(horizontalInset: Self.formInset) }
         }
+        .background(measureHeight($formHeight))
         .onChange(of: viewModel.description) { _ in
             if viewModel.descriptionValidationMessage != nil {
                 viewModel.descriptionValidationMessage = nil
@@ -131,6 +105,184 @@ struct BugReportView: View {
                 onClose: { previewIndex = nil }
             )
         }
+    }
+
+    private var pinsFooter: Bool {
+        formHeight == 0 || footerHeight + DescriptionField.editorMinHeight <= formHeight
+    }
+
+    private var showsScrollingSubmissionError: Bool {
+        !pinsFooter && viewModel.submissionState == .error && viewModel.lastError != nil
+    }
+
+    private func measureHeight(_ height: Binding<CGFloat>) -> some View {
+        GeometryReader { geometry in
+            Color.clear
+                .onAppear { height.wrappedValue = geometry.size.height }
+                .onChange(of: geometry.size.height) { height.wrappedValue = $0 }
+        }
+    }
+
+    private var formScrollView: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                formFields
+                if !pinsFooter {
+                    footer(horizontalInset: 0)
+                        .id(FormPosition.footer)
+                }
+            }
+        }
+        .padding(.horizontal, Self.formInset)
+        .scrollDismissesKeyboardCompat()
+    }
+
+    private var formFields: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if viewModel.showBranding {
+                Image("BugScreenWordmark", bundle: BugScreenResources.bundle)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 26)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .accessibilityLabel("Reported with BugScreen")
+            }
+
+            Text(viewModel.copy.title)
+                .font(.title2.weight(.semibold))
+                .trackingCompat(-0.4)
+                .foregroundColor(Brand.ink)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+
+            destinationField
+
+            DescriptionField(
+                text: $viewModel.description,
+                focused: $descriptionFocused,
+                label: viewModel.copy.descriptionLabel,
+                placeholder: viewModel.copy.descriptionPlaceholder,
+                enabled: viewModel.submissionState != .submitting
+            )
+            .id(FormPosition.description)
+            if let validation = viewModel.descriptionValidationMessage {
+                Text(validation)
+                    .font(.system(size: 12))
+                    .foregroundColor(Brand.dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !viewModel.reportTypes.isEmpty {
+                Section(label: viewModel.copy.typeLabel, uppercase: false) {
+                    TypeChipRow(options: viewModel.reportTypes, selection: $viewModel.bugType)
+                }
+            }
+
+            if viewModel.severityEnabled {
+                Section(label: "Severity") {
+                    SeverityRow(selection: $viewModel.severity)
+                }
+            }
+
+            ForEach(Array(viewModel.pendingAttachments.enumerated()), id: \.element.id) { index, attachment in
+                if attachment.failed {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(SDKStrings.destinationPendingMedia(viewModel.screenshots.count + index + 1))
+                            .font(.system(size: 12)).foregroundColor(Brand.dangerText)
+                        Button(SDKStrings.destinationRemoveAttachment) { viewModel.removePendingAttachment(attachment.id) }
+                            .disabled(viewModel.isPreparingMedia)
+                    }
+                }
+            }
+
+            if !viewModel.incompatibleMedia.isEmpty {
+                Text(SDKStrings.destinationMediaInvalid(viewModel.incompatibleMedia))
+                    .font(.system(size: 12)).foregroundColor(Brand.dangerText)
+            }
+
+            // The label carries the cap so the tester reads it before running into it,
+            // rather than discovering it when the Add tile disappears (CAP-004).
+            Section(label: "Attachments · \(viewModel.attachmentCount) of \(BugReportViewModel.maxScreenshots)") {
+                if viewModel.supportsVideoAttachments { Text(SDKStrings.videoLimits).font(.system(size: 12)) }
+                AttachmentRow(
+                    screenshots: viewModel.screenshots,
+                    videos: viewModel.videos,
+                    isPreparing: viewModel.isPreparingMedia,
+                    pendingAttachments: viewModel.pendingAttachments,
+                    canAddMore: viewModel.canAddMoreScreenshots,
+                    enabled: viewModel.submissionState != .submitting && !viewModel.isPreparingMedia,
+                    onAdd: { showPhotoPicker = true },
+                    onOpen: { previewIndex = $0 }
+                )
+            }
+        }
+        .padding(.top, 28)
+        .padding(.bottom, 12)
+    }
+
+    @ViewBuilder
+    private var destinationField: some View {
+        if let destinations = viewModel.destinations,
+           destinations.choices.count > 1 || destinations.choices.first?.id != destinations.selected?.id
+        {
+            VStack(alignment: .leading, spacing: 8) {
+                if destinations.choices.count > 1 {
+                    Text(SDKStrings.destinationLabel).font(.system(size: 15, weight: .semibold)).foregroundColor(Brand.ink)
+                    Menu {
+                        ForEach(destinations.choices) { app in
+                            Button { viewModel.selectDestination(app.id) } label: {
+                                if app.id == destinations.selected?.id {
+                                    Label(app.label, systemImage: "checkmark")
+                                } else {
+                                    Text(app.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        destinationLabel(destinations.selected?.label ?? SDKStrings.destinationChoose)
+                    }
+                    .disabled(viewModel.submissionState == .submitting)
+                    .accessibilityLabel(SDKStrings.destinationLabel)
+                    .accessibilityValue(destinations.selected?.label ?? SDKStrings.destinationChoose)
+                } else if let app = destinations.choices.first {
+                    Button(app.label) { viewModel.selectDestination(app.id) }
+                        .disabled(viewModel.submissionState == .submitting)
+                }
+                if viewModel.destinationSaveFailed {
+                    Text(SDKStrings.destinationSaveFailed).font(.system(size: 12)).foregroundColor(Brand.dangerText)
+                }
+            }
+        }
+    }
+
+    private func destinationLabel(_ label: String) -> some View {
+        HStack(spacing: 12) {
+            Text(label).font(.system(size: 16)).multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
+        }
+        .foregroundColor(Brand.ink)
+        .padding(14)
+        .frame(minHeight: 50)
+        .background(Brand.cream50)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.cream200, lineWidth: 1))
+    }
+
+    private var destinationUnavailable: some View {
+        VStack(spacing: 16) {
+            Text(viewModel.configurationState == .unselected ? SDKStrings.destinationRequired :
+                viewModel.configurationState == .notReady ? SDKStrings.destinationNotReady : SDKStrings.destinationRevoked)
+                .font(.system(size: 14)).foregroundColor(Brand.warm600)
+            if viewModel.destinations?.removalFailed == true {
+                Text(SDKStrings.destinationRemovalFailed).font(.system(size: 12)).foregroundColor(Brand.dangerText)
+            }
+            if viewModel.configurationState == .notReady || viewModel.destinations?.removalFailed == true {
+                Button(SDKStrings.destinationRetry) { viewModel.retryConfiguration() }
+            }
+        }
+        .padding(24)
     }
 
     private var configurationLoading: some View {
@@ -165,7 +317,7 @@ struct BugReportView: View {
         .padding(40)
     }
 
-    private var footer: some View {
+    private func footer(horizontalInset: CGFloat) -> some View {
         VStack(spacing: 10) {
             if let error = viewModel.lastError,
                viewModel.submissionState == .error
@@ -176,13 +328,10 @@ struct BugReportView: View {
                 label: viewModel.copy.submitLabel,
                 isLoading: viewModel.submissionState == .submitting,
                 enabled: viewModel.canSubmit,
-                onTap: {
-                    descriptionFocused = false
-                    Task { await viewModel.submit() }
-                }
+                onTap: submitReport
             )
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, horizontalInset)
         .padding(.top, 14)
         .padding(.bottom, 18)
         .background(
@@ -194,6 +343,13 @@ struct BugReportView: View {
                     alignment: .top
                 )
         )
+        .fixedSize(horizontal: false, vertical: true)
+        .background(measureHeight($footerHeight))
+    }
+
+    private func submitReport() {
+        descriptionFocused = false
+        Task { await viewModel.submit() }
     }
 
     @MainActor
@@ -231,6 +387,8 @@ private struct Section<Content: View>: View {
 }
 
 private struct DescriptionField: View {
+    static let editorMinHeight: CGFloat = 100
+
     @Binding var text: String
     var focused: FocusState<Bool>.Binding
     let label: String
@@ -263,7 +421,7 @@ private struct DescriptionField: View {
                     .scrollContentBackgroundCompat()
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .frame(minHeight: 100)
+                    .frame(minHeight: Self.editorMinHeight)
             }
             .background(Brand.paper)
             .overlay(
@@ -718,7 +876,7 @@ private struct CreateTicketButton: View {
                     Text(label)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundColor(Brand.onPrimary)
                 }
             }
@@ -741,7 +899,7 @@ private struct ErrorSnackbar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(SDKStrings.errorTitle)
+            Text(error.userTitle)
                 .font(.system(size: 13, weight: .semibold))
             Text(error.userMessage)
                 .font(.system(size: 13))

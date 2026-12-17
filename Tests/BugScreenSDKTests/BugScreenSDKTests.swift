@@ -1,4 +1,5 @@
 @testable import BugScreenSDK
+import os
 import XCTest
 
 /// Tests for BugScreenSDK configuration and initialization.
@@ -92,6 +93,29 @@ final class BugScreenSDKTests: XCTestCase {
     }
 
     // MARK: - Logging Tests
+
+    func testPresentBeforeConfigurationLeavesDebugLoggingDisabled() {
+        BugScreenSDK.presentBugReport()
+
+        XCTAssertFalse(BugScreenSDK.isConfigured)
+        XCTAssertFalse(SDKLog.isEnabled)
+        XCTAssertNil(BugScreenSDK.logger)
+    }
+
+    func testPresentBeforeConfigurationLogsTheReason() async throws {
+        let lifetime = SystemLogLifetime()
+        BugScreenSDK.presentBugReport()
+
+        // Some simulator hosts cannot read back even a public control message.
+        let marker = UUID().uuidString
+        os_log(.error, log: SDKLog.log, "Log control %{public}@", marker)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let snapshot = await SystemLogCapture().capture(lifetime: lifetime)
+        guard let data = snapshot?.payload(), let text = String(data: data, encoding: .utf8), text.contains(marker) else {
+            throw XCTSkip("Current-process log unavailable on this test host")
+        }
+        XCTAssertTrue(text.contains("Cannot present bug report - SDK not configured"))
+    }
 
     func testLogBeforeConfiguration() {
         // Should not crash when logging before configuration

@@ -7,6 +7,8 @@ struct PendingAttachment: Identifiable {
     var image: UIImage?
     var video: PreparedVideo?
     var isPreparing = true
+    var source: URL?
+    var failed = false
 }
 
 /// ViewModel for the bug report UI.
@@ -113,7 +115,33 @@ final class BugReportViewModel: ObservableObject {
     private let screenshotLocator: ScreenshotLocating
     private let videoPreparer: VideoPreparing
     private let configurationLoader: @MainActor (Bool) async -> ReporterConfigurationResult
+    private let configurationRecovery: (@MainActor () async -> ReporterConfigurationResult)?
+    private let waitsForInitialConfiguration: Bool
+    private let interceptDraftSubmit: (@MainActor (@escaping () -> Void) -> Bool)?
     private var configurationLoadStarted = false
+    private var configurationGeneration = 0
+    private var appliedConfigurationGeneration = 0
+    let destinations: ReporterDestinations?
+    @Published private(set) var destinationSaveFailed = false
+
+    var incompatibleMedia: [Int] {
+        guard destinations != nil else { return [] }
+        return videos.sorted { $0.key < $1.key }.compactMap { index, video in
+            guard let limits = videoAttachmentLimits, limits.isValid else { return index + 1 }
+            let size = (try? video.file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? Int64.max
+            return size <= 0 || size > limits.maxSizeBytes || video.durationSeconds > limits.maxDurationSeconds ? index + 1 : nil
+        }
+    }
+
+    func selectDestination(_ id: String) {
+        guard submissionState != .submitting, let destinations, destinations.selected?.id != id else { return }
+        destinationSaveFailed = !destinations.select(id: id)
+        guard !destinationSaveFailed else { return }
+        configurationGeneration += 1
+        configurationState = .loading
+        lastError = nil
+        Task { await loadConfiguration(forceRefresh: false) }
+    }
 
     // MARK: - Constants
 
@@ -134,7 +162,11 @@ final class BugReportViewModel: ObservableObject {
         reportTypes: [String] = defaultReportTypes,
         severityEnabled: Bool = true,
         videoAttachmentLimits: VideoAttachmentLimits? = nil,
-        configurationLoader: (@MainActor (Bool) async -> ReporterConfigurationResult)? = nil
+        destinations: ReporterDestinations? = nil,
+        configurationLoader: (@MainActor (Bool) async -> ReporterConfigurationResult)? = nil,
+        configurationRecovery: (@MainActor () async -> ReporterConfigurationResult)? = nil,
+        waitsForInitialConfiguration: Bool = false,
+        interceptDraftSubmit: (@MainActor (@escaping () -> Void) -> Bool)? = nil
     ) {
         if let screenshot {
             screenshots = [screenshot]
@@ -153,9 +185,14 @@ final class BugReportViewModel: ObservableObject {
         self.photosPermission = photosPermission
         self.screenshotLocator = screenshotLocator
         self.videoPreparer = videoPreparer
+        self.destinations = destinations
+        self.configurationRecovery = configurationRecovery
+        self.waitsForInitialConfiguration = waitsForInitialConfiguration
+        self.interceptDraftSubmit = interceptDraftSubmit
         if let configurationLoader {
             self.configurationLoader = configurationLoader
             bugType = nil
+            if interceptDraftSubmit != nil { self.severityEnabled = false }
         } else {
             self.configurationLoader = { _ in
                 .ready(ReporterConfiguration(
@@ -181,7 +218,12 @@ final class BugReportViewModel: ObservableObject {
     /// `descriptionValidationMessage` — silently disabling the button hides
     /// the reason from the user.
     var canSubmit: Bool {
-        submissionState != .submitting && !isPreparingMedia
+        configurationState == .ready && submissionState != .submitting && !isPreparingMedia && pendingAttachments
+            .isEmpty && incompatibleMedia.isEmpty
+    }
+
+    var showsDraftWhileLoading: Bool {
+        interceptDraftSubmit != nil && !waitsForInitialConfiguration
     }
 
     var attachmentCount: Int {
@@ -190,7 +232,7 @@ final class BugReportViewModel: ObservableObject {
 
     /// Whether there is room to attach more screenshots.
     var canAddMoreScreenshots: Bool {
-        attachmentCount < BugReportViewModel.maxScreenshots
+        attachmentCount < BugReportViewModel.maxScreenshots && pendingAttachments.isEmpty
     }
 
     /// Remaining attachment slots (0 to ``maxScreenshots``).
@@ -206,6 +248,7 @@ final class BugReportViewModel: ObservableObject {
         if !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return true
         }
+        if destinations != nil, !pendingAttachments.isEmpty { return true }
         let untouched = Set([placeholderIndex, automaticVideoIndex].compactMap { $0 })
         return screenshots.indices.contains { !untouched.contains($0) }
     }
@@ -214,9 +257,13 @@ final class BugReportViewModel: ObservableObject {
     /// prompt. Blocks entirely mid-submit; otherwise allows dismiss only when the
     /// form has no unsaved input.
     var canDismissWithoutConfirmation: Bool {
-        if submissionState == .submitting || isPreparingMedia { return false }
-        if configurationState != .ready { return true }
+        if isUserDismissalBlocked { return false }
+        if destinations == nil, configurationState != .ready { return true }
         return !isDirty
+    }
+
+    var isUserDismissalBlocked: Bool {
+        submissionState == .submitting || isPreparingMedia
     }
 
     // MARK: - Attachment Mutation
@@ -230,37 +277,79 @@ final class BugReportViewModel: ObservableObject {
     }
 
     func addPickedAttachments(_ picked: [PickedAttachment]) async {
-        defer { picked.forEach { if case let .video(url) = $0 { try? FileManager.default.removeItem(at: url) } } }
+        defer {
+            for item in picked {
+                if case let .video(url) = item, !pendingAttachments.contains(where: { $0.source == url }) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+        }
         guard !mediaClosed else { return }
         isPreparingMedia = true
         defer {
             isPreparingMedia = false
-            clearPendingAttachments()
+            if destinations == nil { clearPendingAttachments() }
         }
         let batch = reserveAttachments(picked)
-
         let videoSelections = batch.compactMap { id, item -> (UUID, URL)? in
-            guard case let .video(url) = item, supportsVideoAttachments else { return nil }
+            guard case let .video(url) = item, supportsVideoAttachments || destinations != nil else { return nil }
             return (id, url)
         }
         await loadSourcePosters(videoSelections)
-        guard let limits = videoAttachmentLimits else { return }
-        for (id, url) in videoSelections {
-            guard !mediaClosed, !Task.isCancelled else { return }
-            do {
-                let video = try await videoPreparer.prepare(url, limits: limits)
-                guard !mediaClosed, !Task.isCancelled else {
-                    try? FileManager.default.removeItem(at: video.file)
-                    return
-                }
-                updatePending(id) { $0.image = video.poster; $0.video = video; $0.isPreparing = false }
-                flushReadyAttachments()
-            } catch {
+        await preparePendingVideos(videoSelections)
+    }
+
+    private func preparePendingVideos(_ selections: [(UUID, URL)]) async {
+        var remaining = selections
+        while !remaining.isEmpty {
+            let generation = appliedConfigurationGeneration
+            let limits = supportsVideoAttachments ? videoAttachmentLimits : nil
+            for (id, url) in remaining {
                 guard !mediaClosed, !Task.isCancelled else { return }
-                failPending(id, error: error)
-                flushReadyAttachments()
+                do {
+                    guard let limits else { throw VideoPreparationError.configuration }
+                    updatePending(id) { $0.isPreparing = true; $0.failed = false }
+                    // Preparation consumes its input. Keep the original until this draft owns a result.
+                    let input = destinations == nil ? url : try VideoPreparation.copySelection(url)
+                    defer { if input != url { try? FileManager.default.removeItem(at: input) } }
+                    let video = try await videoPreparer.prepare(input, limits: limits)
+                    guard !mediaClosed, !Task.isCancelled else {
+                        try? FileManager.default.removeItem(at: video.file)
+                        return
+                    }
+                    updatePending(id) { $0.image = video.poster; $0.video = video; $0.isPreparing = false }
+                    flushReadyAttachments()
+                } catch {
+                    guard !mediaClosed, !Task.isCancelled else { return }
+                    let failure = error as? VideoPreparationError ?? .processing
+                    if destinations != nil, !failure.exceedsDurationLimit || generation != configurationGeneration {
+                        updatePending(id) { $0.failed = true; $0.isPreparing = false }
+                    } else {
+                        failPending(id, error: failure)
+                    }
+                    flushReadyAttachments()
+                }
             }
+            guard destinations != nil, configurationState == .ready, generation != appliedConfigurationGeneration else { return }
+            remaining = pendingAttachments.compactMap { item in item.failed ? item.source.map { (item.id, $0) } : nil }
         }
+    }
+
+    private func retryRetainedMedia() {
+        guard destinations != nil, !isPreparingMedia else { return }
+        let retained = pendingAttachments.compactMap { item in item.failed ? item.source.map { (item.id, $0) } : nil }
+        guard !retained.isEmpty else { return }
+        isPreparingMedia = true
+        preparationTask = Task {
+            await preparePendingVideos(retained)
+            isPreparingMedia = false
+        }
+    }
+
+    func removePendingAttachment(_ id: UUID) {
+        guard !isPreparingMedia, submissionState != .submitting else { return }
+        removePending(id)
+        flushReadyAttachments()
     }
 
     private func reserveAttachments(_ picked: [PickedAttachment]) -> [(UUID, PickedAttachment)] {
@@ -274,8 +363,12 @@ final class BugReportViewModel: ObservableObject {
             switch item {
             case let .image(image):
                 updatePending(id) { $0.image = image; $0.isPreparing = false }
-            case .video:
-                if !supportsVideoAttachments { failPending(id, error: VideoPreparationError.configuration) }
+            case let .video(url):
+                if destinations != nil {
+                    updatePending(id) { $0.source = url }
+                } else if !supportsVideoAttachments {
+                    failPending(id, error: VideoPreparationError.configuration)
+                }
             case let .unavailable(failure):
                 failPending(id, error: failure)
             }
@@ -304,7 +397,10 @@ final class BugReportViewModel: ObservableObject {
     }
 
     private func removePending(_ id: UUID) {
-        pendingAttachments.removeAll { $0.id == id }
+        guard let index = pendingAttachments.firstIndex(where: { $0.id == id }) else { return }
+        let item = pendingAttachments.remove(at: index)
+        if let source = item.source { try? FileManager.default.removeItem(at: source) }
+        if let video = item.video { try? FileManager.default.removeItem(at: video.file) }
     }
 
     private func failPending(_ id: UUID, error: Error = VideoPreparationError.importing) {
@@ -315,8 +411,9 @@ final class BugReportViewModel: ObservableObject {
 
     private func flushReadyAttachments() {
         // Commit only the ready prefix so images after a video keep their selected position.
-        while let first = pendingAttachments.first, !first.isPreparing {
+        while let first = pendingAttachments.first, !first.isPreparing, !first.failed {
             pendingAttachments.removeFirst()
+            if let source = first.source { try? FileManager.default.removeItem(at: source) }
             guard let image = first.image else { continue }
             if let video = first.video { videos[screenshots.count] = video }
             screenshots.append(image)
@@ -325,11 +422,13 @@ final class BugReportViewModel: ObservableObject {
 
     private func clearPendingAttachments() {
         pendingAttachments.compactMap(\.video).forEach { try? FileManager.default.removeItem(at: $0.file) }
+        pendingAttachments.compactMap(\.source).forEach { try? FileManager.default.removeItem(at: $0) }
         pendingAttachments = []
     }
 
     func cleanupVideos() {
         mediaClosed = true
+        configurationGeneration += 1
         automaticVideo?.cancel()
         automaticVideo = nil
         isPreparingMedia = false
@@ -408,16 +507,32 @@ final class BugReportViewModel: ObservableObject {
     }
 
     private func loadConfiguration(forceRefresh: Bool) async {
+        configurationGeneration += 1
+        let generation = configurationGeneration
         configurationState = .loading
-        switch await configurationLoader(forceRefresh) {
+        if interceptDraftSubmit == nil, let destinations, destinations.selected == nil {
+            configurationState = .unselected
+            return
+        }
+        let result = await configurationLoader(forceRefresh)
+        guard generation == configurationGeneration, !mediaClosed else { return }
+        if case .unavailable = result, let configurationRecovery {
+            configurationState = .error
+            Task { [weak self] in
+                let recovered = await configurationRecovery()
+                guard let self, generation == configurationGeneration, !mediaClosed else { return }
+                await handleConfiguration(recovered)
+            }
+            return
+        }
+        await handleConfiguration(result)
+    }
+
+    private func handleConfiguration(_ result: ReporterConfigurationResult) async {
+        switch result {
         case let .ready(configuration):
-            copy = configuration.copy
-            showBranding = configuration.showBranding
-            reportTypes = configuration.reportTypes
-            bugType = configuration.reportTypes.first
-            severityEnabled = configuration.severityEnabled
-            videoAttachmentLimits = configuration.videoAttachmentLimits
-            configurationState = .ready
+            applyConfiguration(configuration)
+            retryRetainedMedia()
             if let source = automaticVideo, !automaticVideoStarted {
                 automaticVideoStarted = true
                 if screenshots.count < Self.maxScreenshots {
@@ -436,11 +551,32 @@ final class BugReportViewModel: ObservableObject {
                 let picked = await loader()
                 await addPickedAttachments(picked)
             }
+        case .dismiss:
+            onDismiss()
         case .unavailable:
             configurationState = .error
-        case .notReady, .credentialRejected:
-            onDismiss()
+        case .notReady:
+            handleUnavailableDestination(.notReady)
+        case .credentialRejected:
+            handleUnavailableDestination(.credentialRejected)
         }
+    }
+
+    private func handleUnavailableDestination(_ state: ConfigurationState) {
+        if destinations == nil { onDismiss() } else { configurationState = state }
+    }
+
+    private func applyConfiguration(_ configuration: ReporterConfiguration) {
+        copy = configuration.copy
+        showBranding = configuration.showBranding
+        let retainedType = destinations != nil && bugType.map(configuration.reportTypes.contains) == true
+        reportTypes = configuration.reportTypes
+        if !retainedType { bugType = configuration.reportTypes.first }
+        if destinations != nil, !severityEnabled { severity = .medium }
+        severityEnabled = configuration.severityEnabled
+        videoAttachmentLimits = configuration.videoAttachmentLimits
+        appliedConfigurationGeneration = configurationGeneration
+        configurationState = .ready
     }
 
     private func importAutomaticVideo() async {
@@ -471,7 +607,7 @@ final class BugReportViewModel: ObservableObject {
 
     /// Submits the bug report to the backend.
     func submit() async {
-        guard canSubmit else { return }
+        guard canSubmit, interceptDraftSubmit?({ [weak self] in self?.retryConfiguration() }) != true else { return }
         let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             descriptionValidationMessage = SDKStrings.validationDescriptionRequired
@@ -485,6 +621,8 @@ final class BugReportViewModel: ObservableObject {
 
         descriptionValidationMessage = nil
         submissionState = .submitting
+        destinations?.setSending(true)
+        defer { destinations?.setSending(false) }
         lastError = nil
         partialFailures = []
 
@@ -535,6 +673,7 @@ final class BugReportViewModel: ObservableObject {
         } catch let error as BugScreenSDKError {
             submissionState = .error
             lastError = error
+            if destinations?.requiresReconnect == true { configurationState = .credentialRejected }
 
         } catch let urlError as URLError {
             submissionState = .error
@@ -613,6 +752,9 @@ final class BugReportViewModel: ObservableObject {
         case loading
         case ready
         case error
+        case unselected
+        case notReady
+        case credentialRejected
     }
 
     // MARK: - Severity

@@ -28,8 +28,34 @@ struct ReporterConfiguration {
 enum ReporterConfigurationResult {
     case ready(ReporterConfiguration)
     case unavailable
+    case dismiss
     case notReady
     case credentialRejected
+}
+
+struct ReportDestination: Identifiable {
+    let id: String
+    let label: String
+}
+
+/// Optional companion control. All calls are made by the presentation on the main thread.
+protocol ReporterDestinations: AnyObject {
+    var requiresReconnect: Bool { get }
+    var removalFailed: Bool { get }
+    var selected: ReportDestination? { get }
+    var choices: [ReportDestination] { get }
+    func select(id: String) -> Bool
+    func setSending(_ sending: Bool)
+}
+
+extension ReporterDestinations {
+    var requiresReconnect: Bool {
+        false
+    }
+
+    var removalFailed: Bool {
+        false
+    }
 }
 
 /// What the reporter needs from whoever is hosting it.
@@ -115,12 +141,16 @@ struct ReportPartialFailure: Sendable {
 /// One value rather than four loose parameters so a host adds a capability in one place,
 /// and so the two shells (SDK and companion) stay structurally alike.
 struct ReporterHost {
+    let destinations: ReporterDestinations?
     let submitter: BugReportSubmitting
     let photosPermission: PhotosPermissionRequesting
     let screenshotLocator: ScreenshotLocating
 
     /// Loads the authoritative configuration for this presentation. A forced load is Retry.
     let configurationLoader: @MainActor (Bool) async -> ReporterConfigurationResult
+    let configurationRecovery: (@MainActor () async -> ReporterConfigurationResult)?
+    let waitsForInitialConfiguration: Bool
+    let interceptDraftSubmit: (@MainActor (@escaping () -> Void) -> Bool)?
 
     init(
         submitter: BugReportSubmitting,
@@ -129,11 +159,19 @@ struct ReporterHost {
         showBranding: Bool,
         reportTypes: [String] = defaultReportTypes,
         severityEnabled: Bool = true,
-        configurationLoader: (@MainActor (Bool) async -> ReporterConfigurationResult)? = nil
+        destinations: ReporterDestinations? = nil,
+        configurationLoader: (@MainActor (Bool) async -> ReporterConfigurationResult)? = nil,
+        configurationRecovery: (@MainActor () async -> ReporterConfigurationResult)? = nil,
+        waitsForInitialConfiguration: Bool = false,
+        interceptDraftSubmit: (@MainActor (@escaping () -> Void) -> Bool)? = nil
     ) {
+        self.destinations = destinations
         self.submitter = submitter
         self.photosPermission = photosPermission
         self.screenshotLocator = screenshotLocator
+        self.configurationRecovery = configurationRecovery
+        self.waitsForInitialConfiguration = waitsForInitialConfiguration
+        self.interceptDraftSubmit = interceptDraftSubmit
         self.configurationLoader = configurationLoader ?? { _ in
             .ready(ReporterConfiguration(
                 showBranding: showBranding,

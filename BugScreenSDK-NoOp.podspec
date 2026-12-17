@@ -1,14 +1,14 @@
 Pod::Spec.new do |s|
   s.name             = 'BugScreenSDK-NoOp'
-  s.version          = '1.9.0'
+  s.version          = '1.10.0'
   s.summary          = 'No-op stub of BugScreenSDK to keep BugScreen out of production builds.'
   s.description      = <<-DESC
     A drop-in replacement for BugScreenSDK with an identical public API but empty
     implementations. Pair it with BugScreenSDK per build configuration so the real
-    SDK ships only in Debug and this stub ships in Release:
+    SDK ships only in Debug and this stub ships in Release.
 
-      pod 'BugScreenSDK',      :configurations => ['Debug']
-      pod 'BugScreenSDK-NoOp', :configurations => ['Release']
+    Pin both pods to the same Git tag from the bugscreen-ios mirror.
+    See https://www.bugscreen.app/docs/ios for the Podfile entries.
 
     Because this pod vends the same `BugScreenSDK` module, your call sites compile
     unchanged. No BugScreen networking, UI, screenshot detection, resource bundle,

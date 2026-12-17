@@ -3,6 +3,27 @@ import XCTest
 
 @MainActor
 final class FloatingControlViewTests: XCTestCase {
+    func testCustomTitleWrapsAndScrollsWithoutChangingAccessibilityLabel() throws {
+        let view = FloatingControlView(motion: FloatingMotion(), spokenFeedback: { true })
+        defer { view.dispose() }
+        let title = "100% <feedback> " + String(repeating: "W", count: 44)
+        view.setReporterTitle(title)
+        view.frame = CGRect(x: 0, y: 0, width: 320, height: 160)
+        view.layoutIfNeeded()
+        activate(try XCTUnwrap(view.subviews.compactMap { $0 as? UIButton }.first), target: view)
+        view.layoutIfNeeded()
+        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
+        XCTAssertTrue(menu.delaysContentTouches)
+        let actions = try XCTUnwrap(menu.subviews.compactMap { $0 as? UIStackView }.first)
+        let report = try XCTUnwrap(actions.arrangedSubviews.first as? UIButton)
+        XCTAssertEqual(report.configuration?.title, title)
+        XCTAssertEqual(report.accessibilityLabel, title)
+        XCTAssertGreaterThan(report.bounds.height, 56)
+        XCTAssertGreaterThan(menu.contentSize.height, menu.bounds.height)
+        XCTAssertLessThanOrEqual(menu.frame.maxY, view.bounds.height)
+        XCTAssertEqual(actions.arrangedSubviews.count, 3)
+    }
+
     func testTouchesPassThroughExceptControlAndExpandedMenu() throws {
         let view = FloatingControlView(motion: FloatingMotion())
         defer { view.dispose() }
@@ -71,9 +92,9 @@ final class FloatingControlViewTests: XCTestCase {
         view.hide = { hidden += 1 }
         let button = try XCTUnwrap(view.subviews.compactMap { $0 as? UIButton }.first)
         activate(button, target: view)
-        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first)
-        XCTAssertEqual(menu.arrangedSubviews.count, 3)
-        let hide = try XCTUnwrap(menu.arrangedSubviews.last as? UIButton)
+        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
+        XCTAssertEqual(try rows(in: menu).count, 3)
+        let hide = try XCTUnwrap(try rows(in: menu).last as? UIButton)
         activate(hide, target: view)
         XCTAssertEqual(hidden, 1)
         XCTAssertTrue(menu.isHidden)
@@ -87,7 +108,7 @@ final class FloatingControlViewTests: XCTestCase {
         let button = try XCTUnwrap(view.subviews.compactMap { $0 as? UIButton }.first)
         activate(button, target: view)
         view.layoutIfNeeded()
-        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first)
+        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
         XCTAssertFalse(button.frame.intersects(menu.frame))
         XCTAssertTrue(view.hitTest(button.center, with: nil) === button)
     }
@@ -98,7 +119,7 @@ final class FloatingControlViewTests: XCTestCase {
         view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
         view.layoutIfNeeded()
         let button = try XCTUnwrap(view.subviews.compactMap { $0 as? UIButton }.first)
-        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first)
+        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
         var reports = 0
         view.report = { reports += 1 }
         activate(button, target: view)
@@ -119,7 +140,7 @@ final class FloatingControlViewTests: XCTestCase {
         XCTAssertEqual(menu.alpha, shown)
         XCTAssertFalse(menu.isUserInteractionEnabled)
         XCTAssertTrue(menu.accessibilityElementsHidden)
-        let report = try XCTUnwrap(menu.arrangedSubviews.first as? UIButton)
+        let report = try XCTUnwrap(try rows(in: menu).first as? UIButton)
         activate(report, target: view)
         XCTAssertEqual(reports, 0)
         XCTAssertNil(view.hitTest(menu.center, with: nil))
@@ -146,7 +167,7 @@ final class FloatingControlViewTests: XCTestCase {
         view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
         view.layoutIfNeeded()
         let button = try XCTUnwrap(view.subviews.compactMap { $0 as? UIButton }.first)
-        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first)
+        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
         activate(button, target: view)
         for _ in 0 ..< 4 {
             view.advanceAnimations(1.0 / 60)
@@ -182,7 +203,7 @@ final class FloatingControlViewTests: XCTestCase {
         view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
         view.layoutIfNeeded()
         let button = try XCTUnwrap(view.subviews.compactMap { $0 as? UIButton }.first)
-        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first)
+        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
         activate(button, target: view)
         XCTAssertEqual(menu.alpha, 1)
         XCTAssertEqual(menu.transform, .identity)
@@ -202,7 +223,7 @@ final class FloatingControlViewTests: XCTestCase {
             view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
             view.layoutIfNeeded()
             let button = try XCTUnwrap(view.subviews.compactMap { $0 as? UIButton }.first)
-            let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first)
+            let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
             activate(button, target: view)
             for _ in 0 ..< 4 {
                 view.advanceAnimations(1.0 / 60)
@@ -427,7 +448,7 @@ final class FloatingControlViewTests: XCTestCase {
         view.layoutIfNeeded()
         let trash = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
         let button = try XCTUnwrap(view.subviews.compactMap { $0 as? UIButton }.first)
-        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first)
+        let menu = try XCTUnwrap(view.subviews.compactMap { $0 as? UIScrollView }.first)
         var reports = 0
         view.report = {
             XCTAssertTrue(trash.isHidden)
@@ -444,7 +465,7 @@ final class FloatingControlViewTests: XCTestCase {
         }
         XCTAssertGreaterThan(menu.alpha, 0)
         XCTAssertFalse(trash.isHidden)
-        activate(try XCTUnwrap(menu.arrangedSubviews.first as? UIButton), target: view)
+        activate(try XCTUnwrap(try rows(in: menu).first as? UIButton), target: view)
         XCTAssertEqual(reports, 1)
         XCTAssertTrue(trash.isHidden)
     }
@@ -453,6 +474,10 @@ final class FloatingControlViewTests: XCTestCase {
         gesture.phase = phase
         gesture.delta = translation
         target.perform(NSSelectorFromString("pan:"), with: gesture)
+    }
+
+    private func rows(in menu: UIScrollView) throws -> [UIView] {
+        try XCTUnwrap(menu.subviews.compactMap { $0 as? UIStackView }.first).arrangedSubviews
     }
 
     private func activate(_ button: UIButton, target: UIView) {

@@ -196,6 +196,7 @@ final class ShakeDetectorTests: XCTestCase {
             let control = FloatingControlCoordinator(initiallyVisible: !fromNotification, prepareReport: { _ in
                 FloatingReport(present: { _, _, _, _, closed in closeRecordingReport = closed }, discard: {})
             }, maximumDuration: { 60 }, recording: { engine }, windowProvider: { window }, isActive: { _ in true })
+            control.settingsLoaded(title: "Report an issue")
             BugScreenSDK.configureForTesting(apiKey: TestHelpers.validAPIKey,
                                              baseURL: try XCTUnwrap(URL(string: "https://example.test")),
                                              session: StubURLProtocol.makeSession(), floatingControl: control)

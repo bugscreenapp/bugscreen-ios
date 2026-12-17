@@ -41,6 +41,17 @@ enum BugScreenSDKError: LocalizedError {
     /// Failed to encode request data.
     case encodingError
 
+    var userTitle: String {
+        switch self {
+        case .videoPreparation(.tooLong):
+            SDKStrings.videoTooLongTitle
+        case .videoPreparation:
+            SDKStrings.videoPreparationTitle
+        default:
+            SDKStrings.errorTitle
+        }
+    }
+
     /// User-facing message localized via `Localizable.xcstrings`.
     var userMessage: String {
         switch self {

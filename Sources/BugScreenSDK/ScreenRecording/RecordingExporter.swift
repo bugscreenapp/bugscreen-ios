@@ -150,14 +150,14 @@ enum RecordingExporter {
                                                 ),
                                                 decodeTimeStamp: .invalid)
                 var rebased: CMSampleBuffer?
-                guard CMSampleBufferCreateCopyWithNewTiming(
-                          allocator: kCFAllocatorDefault,
-                          sampleBuffer: sample.buffer,
-                          sampleTimingEntryCount: 1,
-                          sampleTimingArray: &timing,
-                          sampleBufferOut: &rebased
-                      ) == noErr,
-                      let rebased, input.append(rebased) else { throw VideoPreparationError.encoding }
+                let copyStatus = CMSampleBufferCreateCopyWithNewTiming(
+                    allocator: kCFAllocatorDefault,
+                    sampleBuffer: sample.buffer,
+                    sampleTimingEntryCount: 1,
+                    sampleTimingArray: &timing,
+                    sampleBufferOut: &rebased
+                )
+                guard copyStatus == noErr, let rebased, input.append(rebased) else { throw VideoPreparationError.encoding }
             }
             input.markAsFinished()
             try await finish(writer, retaining: lease, check: check)

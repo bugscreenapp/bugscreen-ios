@@ -50,7 +50,7 @@
 		  disclosure that the SDK collects nothing device-identifying. See CAP-005.
 		-->
 
-		<!-- Device/app metadata, custom log buffer, and optional current-process unified-log snapshot.
+		<!-- Device and app metadata, BugScreen SDK version, custom log buffer and optional current-process unified-log snapshot.
 		     System logs preserve OS redactions; developers must avoid sensitive host-log content. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>

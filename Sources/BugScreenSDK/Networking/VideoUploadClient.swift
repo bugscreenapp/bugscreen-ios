@@ -16,7 +16,11 @@ actor VideoUploadClient {
         self.baseURL = baseURL; self.headers = headers; self.session = session; self.storage = storage
     }
 
-    func references(videos: [PreparedVideo], order: [ReportMediaOrder]) async throws -> String {
+    func references(
+        videos: [PreparedVideo],
+        order: [ReportMediaOrder],
+        currentCredential: (@Sendable () async throws -> String)? = nil
+    ) async throws -> String {
         var ids: [String] = []
         for video in videos {
             let checksum = try await Task.detached { try Self.checksum(video.file) }.value
@@ -28,7 +32,10 @@ actor VideoUploadClient {
             }
             let size = try video.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             let body = try JSONSerialization.data(withJSONObject: ["sizeBytes": size, "sha256": checksum])
-            let grant = try JSONDecoder().decode(Grant.self, from: await post("report-uploads", body: body))
+            let grant = try JSONDecoder().decode(
+                Grant.self,
+                from: await post("report-uploads", body: body, currentCredential: currentCredential)
+            )
             guard grant.upload.url.scheme == "https" else { throw BugScreenSDKError.invalidResponse }
             let boundary = "BugScreenVideo-\(UUID().uuidString)"
             let multipart = try await Task
@@ -43,7 +50,7 @@ actor VideoUploadClient {
                   (200 ... 299).contains(http.statusCode) else { throw BugScreenSDKError.invalidResponse }
             let ready = try JSONDecoder().decode(
                 Ready.self,
-                from: await post("report-uploads/\(grant.uploadId)/complete", body: Data("{}".utf8))
+                from: await post("report-uploads/\(grant.uploadId)/complete", body: Data("{}".utf8), currentCredential: currentCredential)
             )
             cache[cacheKey] = ready
             ids.append(ready.uploadId)
@@ -60,10 +67,17 @@ actor VideoUploadClient {
         cache.removeAll()
     }
 
-    private func post(_ route: String, body: Data) async throws -> Data {
+    private func post(
+        _ route: String,
+        body: Data,
+        currentCredential: (@Sendable () async throws -> String)?
+    ) async throws -> Data {
         var request = URLRequest(url: baseURL.appendingPathComponent(route))
         request.httpMethod = "POST"; request.httpBody = body
         headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
+        if let currentCredential {
+            request.setValue("Bearer \(try await currentCredential())", forHTTPHeaderField: "Authorization")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw BugScreenSDKError.invalidResponse }

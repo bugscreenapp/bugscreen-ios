@@ -28,13 +28,17 @@ final class BugReportViewTests: XCTestCase {
     func testEmptySubmitSurfacesValidationMessageInScrollBody() async throws {
         let viewModel = makeViewModel()
         viewModel.description = "   "
+        let sut = BugReportView(viewModel: viewModel)
 
-        // Empty/whitespace description returns before any network call.
-        await viewModel.submit()
+        let view = try sut.inspect()
+        XCTAssertThrowsError(try view.find(ViewType.ScrollView.self).find(button: "Create ticket"))
+        try view.find(button: "Create ticket").tap()
+        for _ in 0 ..< 20 where viewModel.descriptionValidationMessage == nil {
+            await Task.yield()
+        }
 
-        let view = try BugReportView(viewModel: viewModel).inspect()
         XCTAssertNoThrow(
-            try view.find(ViewType.ScrollView.self).find(text: SDKStrings.validationDescriptionRequired),
+            try sut.inspect().find(ViewType.ScrollView.self).find(text: SDKStrings.validationDescriptionRequired),
             "validation message should render in the scrolling form body"
         )
         // The CTA is not disabled by the empty description.
@@ -75,6 +79,20 @@ final class BugReportViewTests: XCTestCase {
     }
 
     // MARK: - Failure flow
+
+    func testVideoValidationShowsAttachmentErrorBeforeSubmission() throws {
+        let viewModel = makeViewModel()
+        viewModel.submissionState = .error
+        viewModel.lastError = .videoPreparation(.tooLong(actual: 65, limit: 60))
+
+        let view = try BugReportView(viewModel: viewModel).inspect()
+        XCTAssertNoThrow(try view.find(text: SDKStrings.videoTooLongTitle))
+        XCTAssertNoThrow(try view.find(text: SDKStrings.videoDurationExceeded(65, limit: 60)))
+        XCTAssertThrowsError(try view.find(text: SDKStrings.errorTitle))
+
+        viewModel.lastError = .videoPreparation(.processing)
+        XCTAssertNoThrow(try BugReportView(viewModel: viewModel).inspect().find(text: SDKStrings.videoPreparationTitle))
+    }
 
     func testErrorStateRendersSnackbarInFooterAndClearsLoading() throws {
         let viewModel = makeViewModel()
